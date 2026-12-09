@@ -21,6 +21,7 @@ fi
 
 "$VENV_DIR/bin/python" -m pip install --upgrade pip
 "$VENV_DIR/bin/python" -m pip install -r "$SCRIPT_DIR/requirements.txt"
+"$VENV_DIR/bin/python" "$SCRIPT_DIR/patch_sleep_scoring.py"
 
 echo "Environment ready: $VENV_DIR"
 echo "Run: $SCRIPT_DIR/launch.sh recording.edf --hypnogram stages.csv"

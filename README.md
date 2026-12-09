@@ -42,7 +42,7 @@ cd /path/to/nap_in_the_vineyard-main
 ./setup.sh
 ```
 
-The script creates `.venv`, upgrades `pip`, and installs the packages listed in `requirements.txt`. If Python 3.9 is not the default `python3`, specify its path:
+The script creates `.venv`, upgrades `pip`, installs the packages listed in `requirements.txt`, and patches two `sleep_scoring` issues: duplicate table-header ownership (which crashes during shutdown) and a float passed to Qt's integer-only `setMaximumWidth()`. If Python 3.9 is not the default `python3`, specify its path:
 
 ```bash
 PYTHON_BIN=/full/path/to/python3.9 ./setup.sh
