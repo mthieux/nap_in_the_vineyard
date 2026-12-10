@@ -97,6 +97,12 @@ The recording picker opens first, followed by an optional hypnogram picker. To p
 .\.venv\Scripts\python.exe .\run_sleep_sco.py "C:\data\recording.edf" --hypnogram "C:\data\stages.csv"
 ```
 
+The dialogs guide you in order: choose an EEG recording, optionally choose an existing CSV/TXT hypnogram (Cancel to continue without one), then choose the output folder for exports. Export dialogs start in that folder; you can still choose a different location for an individual export. 
+
+The signal display opens with all channels selected, a 0.3-30 Hz bandpass filter applied to all channels, symmetric amplitude limits of +/-70 uV, and absolute time (**Abs. Time** option uses the EDF measurement start time when it is available). 
+
+To add a time-range annotation, click and drag across an EEG channel. After release, the interval is shaded translucent gold across the EEG channel plots. The annotation tab has an editable drag-label selector, defaulting to `ME`; the selected label is reused for each drag.
+
 The application needs a real desktop and an available OpenGL graphics driver. Do not set `QT_QPA_PLATFORM` to `offscreen`. Keep the terminal open while the application is running; close the application window to end the process.
 
 ## Supported files

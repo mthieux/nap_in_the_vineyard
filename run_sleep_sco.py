@@ -194,12 +194,237 @@ def select_file(title: str, file_filter: str) -> str | None:
     return selected or None
 
 
+def select_output_directory(start_directory: str | os.PathLike[str]) -> str | None:
+    from PyQt5.QtWidgets import QApplication, QDialog, QFileDialog
+
+    app = QApplication.instance() or QApplication([])
+    dialog = QFileDialog(None, "Choose output folder")
+    dialog.setOption(QFileDialog.DontUseNativeDialog)
+    dialog.setFileMode(QFileDialog.Directory)
+    dialog.setOption(QFileDialog.ShowDirsOnly, True)
+    dialog.setDirectory(str(Path(start_directory).expanduser()))
+    dialog.setLabelText(QFileDialog.FileName, "Folder for all exported files:")
+    dialog.setLabelText(QFileDialog.Accept, "Use this folder")
+    selected = ""
+    if dialog.exec_() == QDialog.Accepted:
+        selected_files = dialog.selectedFiles()
+        selected = selected_files[0] if selected_files else ""
+    del app
+    return selected or None
+
+
+def configure_output_directory(output_directory: str | os.PathLike[str]) -> None:
+    from sleep_scoring.gui.sleep.interface.ui_elements import ui_menu, ui_screenshot
+    from sleep_scoring.io import dialog_save
+
+    output_path = Path(output_directory).expanduser().resolve()
+    if not output_path.is_dir():
+        raise NotADirectoryError(f"Output directory does not exist: {output_path}")
+
+    def save_in_output_directory(
+        parent,
+        name: str = "Save file",
+        default: str = "file",
+        allext: str | Sequence[str] = ("All files (*.*)",),
+    ) -> str:
+        default_name = Path(default).name or "file"
+        return dialog_save(parent, name, str(output_path / default_name), allext)
+
+    ui_menu.dialog_save = save_in_output_directory
+    ui_screenshot.dialog_save = save_in_output_directory
+
+
+def configure_baseline_parameters(sleep_gui: Sleep) -> None:
+    amplitude = 70.0
+
+    sleep_gui._fcn_select_all_chan()
+    sleep_gui._PanAmpAuto.setChecked(False)
+    sleep_gui._PanAmpSym.setChecked(True)
+    sleep_gui._fcn_chan_auto_amp()
+    sleep_gui._fcn_chan_sym_amp()
+    sleep_gui._PanAllAmpMax.setMaximum(
+        max(amplitude, sleep_gui._PanAllAmpMax.maximum())
+    )
+    for channel_amplitude in sleep_gui._ymaxSpin:
+        channel_amplitude.setMaximum(
+            max(amplitude, channel_amplitude.maximum())
+        )
+    sleep_gui._PanAllAmpMax.setValue(amplitude)
+    sleep_gui._fcn_all_amp()
+
+    sleep_gui._SigFiltFrom.setValue(0.3)
+    sleep_gui._SigFiltTo.setValue(30.0)
+    sleep_gui._SigFiltBand.setCurrentText("bandpass")
+    sleep_gui._SigFiltDisp.setCurrentText("filter")
+    sleep_gui._SigFiltChan.setCurrentIndex(0)
+    sleep_gui._SigFilt.setChecked(True)
+    sleep_gui._fcn_filt_band()
+    sleep_gui._fcn_filt_viz()
+    sleep_gui._fcn_sig_processing()
+
+    sleep_gui._slAbsTime.setChecked(True)
+    sleep_gui._slGrid.setChecked(True)
+    sleep_gui._PanHypnoColor.setChecked(True)
+    sleep_gui._fcn_slider_move()
+    sleep_gui._fcn_grid_toggle()
+    sleep_gui._fcn_set_hypno_color()
+    sleep_gui._HypW.setMaximumHeight(120)
+    sleep_gui._hypLabel.setMaximumHeight(120)
+    sleep_gui._TimeAxisW.setMaximumHeight(70)
+
+
+def configure_drag_annotations(sleep_gui: Sleep) -> None:
+    from PyQt5 import QtWidgets
+    from vispy.scene.visuals import Polygon
+    from vispy.visuals.filters import Alpha
+
+    table = sleep_gui._AnnotateTable
+    # Keep annotation table rows aligned with the row-indexed time markers.
+    table.setSortingEnabled(False)
+    label_row = QtWidgets.QHBoxLayout()
+    label_row.addWidget(
+        QtWidgets.QLabel("Label for EEG drag annotations:", sleep_gui.tab)
+    )
+    label_selector = QtWidgets.QComboBox(sleep_gui.tab)
+    label_selector.setEditable(True)
+    label_selector.setInsertPolicy(QtWidgets.QComboBox.NoInsert)
+    label_selector.addItem("ME")
+    label_selector.setCurrentText("ME")
+    label_selector.setToolTip(
+        "Choose or type the label to use for click-and-drag annotations."
+    )
+    label_row.addWidget(label_selector)
+    sleep_gui.verticalLayout_11.insertLayout(0, label_row)
+
+    annotation_regions = []
+    displayed_intervals: tuple[tuple[float, float], ...] | None = None
+
+    def update_annotation_regions() -> None:
+        nonlocal displayed_intervals
+        intervals = []
+        for row in range(table.rowCount()):
+            start_item, end_item = table.item(row, 0), table.item(row, 1)
+            if start_item is None or end_item is None:
+                continue
+            try:
+                start = float(start_item.text())
+                end = float(end_item.text())
+            except ValueError:
+                continue
+            if not np.isfinite(start) or not np.isfinite(end):
+                continue
+            if start != end:
+                intervals.append((min(start, end), max(start, end)))
+
+        current_intervals = tuple(intervals)
+        if current_intervals == displayed_intervals:
+            return
+
+        for region in annotation_regions:
+            region.parent = None
+        annotation_regions.clear()
+        displayed_intervals = current_intervals
+
+        for channel_index, parent in enumerate(sleep_gui._chan.node):
+            channel_data = sleep_gui._data[channel_index]
+            y_min = min(
+                float(np.min(channel_data)),
+                float(sleep_gui._ylims[channel_index, 0]),
+            )
+            y_max = max(
+                float(np.max(channel_data)),
+                float(sleep_gui._ylims[channel_index, 1]),
+            )
+            for start, end in current_intervals:
+                region = Polygon(
+                    [
+                        (start, y_min, 0.0),
+                        (end, y_min, 0.0),
+                        (end, y_max, 0.0),
+                        (start, y_max, 0.0),
+                    ],
+                    color="#f4c542",
+                    border_color=None,
+                    parent=parent,
+                )
+                region.attach(Alpha(0.35))
+                annotation_regions.append(region)
+
+    table.itemChanged.connect(update_annotation_regions)
+    table.model().rowsInserted.connect(update_annotation_regions)
+    table.model().rowsRemoved.connect(update_annotation_regions)
+
+    def add_annotation(start: float, end: float) -> None:
+        label = label_selector.currentText().strip()
+        if not label:
+            return
+
+        row = table.rowCount()
+        table.insertRow(row)
+        table.setItem(row, 0, QtWidgets.QTableWidgetItem(f"{start:.3f}"))
+        table.setItem(row, 1, QtWidgets.QTableWidgetItem(f"{end:.3f}"))
+        table.setItem(row, 2, QtWidgets.QTableWidgetItem(label))
+        sleep_gui._annot_mark = np.append(
+            sleep_gui._annot_mark,
+            (start + end) / 2,
+        )
+        if label_selector.findText(label) < 0:
+            label_selector.addItem(label)
+            label_selector.setCurrentText(label)
+        sleep_gui.QuickSettings.setCurrentIndex(5)
+        sleep_gui._fcn_slider_move()
+
+    def connect_drag_handlers(canvas) -> None:
+        drag_start: float | None = None
+
+        def time_at_x(x: float) -> float | None:
+            width = float(canvas.size[0])
+            if width <= 0:
+                return None
+            x = min(max(float(x), 0.0), width)
+            start = sleep_gui._SlVal.value() * sleep_gui._SigSlStep.value()
+            duration = sleep_gui._SigWin.value()
+            return start + duration * x / width
+
+        def on_mouse_press(event) -> None:
+            nonlocal drag_start
+            if (
+                not sleep_gui._is_left_click(event)
+                or sleep_gui._is_modifier(event, "Control")
+                or sleep_gui._slMagnify.isChecked()
+            ):
+                drag_start = None
+                return
+            drag_start = time_at_x(event.pos[0])
+
+        def on_mouse_release(event) -> None:
+            nonlocal drag_start
+            start = drag_start
+            drag_start = None
+            if start is None or not sleep_gui._is_left_click(event):
+                return
+            end = time_at_x(event.pos[0])
+            if end is None or abs(end - start) < 0.05:
+                return
+            add_annotation(min(start, end), max(start, end))
+
+        canvas.events.mouse_press.connect(on_mouse_press)
+        canvas.events.mouse_release.connect(on_mouse_release)
+
+    for channel_canvas in sleep_gui._chanCanvas:
+        connect_drag_handlers(channel_canvas.canvas)
+
+
 def launch(
     edf_path: str | os.PathLike[str],
     hypnogram_path: str | os.PathLike[str] | None = None,
     epoch_duration: float = 30,
     csv_to_edf_offset_hours: float = 1,
+    output_directory: str | os.PathLike[str] | None = None,
 ) -> None:
+    if output_directory is not None:
+        configure_output_directory(output_directory)
+
     data, sf, channels, edf_start_time = read_recording(edf_path)
     hypnogram = np.zeros(data.shape[1], dtype = np.int16)
     if hypnogram_path is not None:
@@ -219,6 +444,21 @@ def launch(
     if owns_app:
         app = QApplication(sys.argv)
     sleep_gui = Sleep(data=data, sf=sf, channels=channels, hypno=hypnogram)
+    sleep_gui.setWindowTitle(Path(edf_path).name)
+    if edf_start_time is not None:
+        start_time_utc = (
+            edf_start_time.replace(tzinfo=timezone.utc)
+            if edf_start_time.tzinfo is None
+            else edf_start_time.astimezone(timezone.utc)
+        )
+        sleep_gui._toffset = (
+            start_time_utc.hour * 3600
+            + start_time_utc.minute * 60
+            + start_time_utc.second
+            + start_time_utc.microsecond / 1_000_000
+        )
+    configure_baseline_parameters(sleep_gui)
+    configure_drag_annotations(sleep_gui)
     sleep_gui.show()
     if owns_app:
         sys.exit(app.exec_())
@@ -236,8 +476,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     edf_path = args.edf or select_file(
-        "Select recording",
-        "Supported recordings (*.edf *.bdf *.gdf *.vhdr *.eeg *.cnt *.set *.egi *.rec *.trc);;All files (*)",
+        "Choose an EEG recording file (EDF, BDF, BrainVision, etc.)",
+        "EEG recordings (*.edf *.bdf *.gdf *.vhdr *.eeg *.cnt *.set *.egi *.rec *.trc);;All files (*)",
     )
     if not edf_path:
         print("No EDF selected.")
@@ -246,15 +486,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     hypnogram_path = args.hypnogram
     if hypnogram_path is None:
         hypnogram_path = select_file(
-            "Select hypnogram (Cancel for none)",
-            "Hypnogram files (*.csv *.txt);;CSV files (*.csv);;Text files (*.txt);;All files (*)",
+            "Choose an existing hypnogram (CSV or TXT); Cancel to continue without one",
+            "Hypnograms (*.csv *.txt);;CSV files (*.csv);;Text files (*.txt);;All files (*)",
         )
+
+    output_directory = select_output_directory(Path(edf_path).expanduser().parent)
+    if output_directory is None:
+        print("No output folder selected; application not launched.")
+        return
 
     launch(
         edf_path,
         hypnogram_path,
         args.epoch_duration,
         args.csv_to_edf_offset_hours,
+        output_directory,
     )
 
 
