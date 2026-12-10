@@ -415,6 +415,231 @@ def configure_drag_annotations(sleep_gui: Sleep) -> None:
         connect_drag_handlers(channel_canvas.canvas)
 
 
+def export_all_detections_csv(
+    sleep_gui: Sleep,
+    filename: str | os.PathLike[str],
+) -> None:
+    time = np.asarray(sleep_gui._time)
+    hypnogram = np.asarray(sleep_gui._hypno)
+    sampling_frequency = float(sleep_gui._sf)
+    stage_names = {
+        -1: "ART",
+        0: "Wake",
+        1: "N1",
+        2: "N2",
+        3: "N3",
+        4: "REM",
+        5: "ART",
+    }
+
+    with Path(filename).open("w", newline="", encoding="utf-8") as output_file:
+        writer = csv.writer(output_file)
+        writer.writerow(
+            [
+                "Channel",
+                "Event type",
+                "Event number",
+                "Start time (s)",
+                "End time (s)",
+                "Duration (s)",
+                "Sleep stage",
+            ]
+        )
+        for (channel, event_type), detection in sleep_gui._detect.dict.items():
+            indices = np.asarray(detection["index"])
+            if not indices.size:
+                continue
+            if indices.ndim != 2 or indices.shape[1] != 2:
+                raise ValueError(
+                    f"Unexpected detection indices for {channel} {event_type}."
+                )
+            for event_number, (start_index, end_index) in enumerate(
+                indices, start=1
+            ):
+                start_index, end_index = int(start_index), int(end_index)
+                if (
+                    start_index < 0
+                    or end_index < start_index
+                    or end_index >= len(time)
+                    or start_index >= len(hypnogram)
+                    or end_index >= len(hypnogram)
+                ):
+                    raise ValueError(
+                        f"Detection indices are outside the recording for "
+                        f"{channel} {event_type}."
+                    )
+
+                start_time = float(time[start_index])
+                end_time = float(time[end_index])
+                stage_code = int(hypnogram[start_index])
+                writer.writerow(
+                    [
+                        channel,
+                        event_type,
+                        event_number,
+                        f"{start_time:.6f}",
+                        f"{end_time:.6f}",
+                        f"{(end_index - start_index) / sampling_frequency:.6f}",
+                        stage_names.get(stage_code, str(stage_code)),
+                    ]
+                )
+
+
+def configure_detection_csv_export(sleep_gui: Sleep) -> None:
+    from PyQt5 import QtWidgets
+    from sleep_scoring.gui.sleep.interface.ui_elements import ui_menu
+
+    def save_all_detections_csv() -> None:
+        filename = ui_menu.dialog_save(
+            sleep_gui,
+            "Save all detections as CSV",
+            "detections.csv",
+            "CSV files (*.csv)",
+        )
+        if not filename:
+            return
+        csv_path = Path(filename)
+        if csv_path.suffix.casefold() != ".csv":
+            csv_path = csv_path.with_suffix(".csv") if csv_path.suffix else Path(
+                f"{csv_path}.csv"
+            )
+        export_all_detections_csv(sleep_gui, csv_path)
+
+    action = QtWidgets.QAction("All detections (CSV)", sleep_gui)
+    action.triggered.connect(save_all_detections_csv)
+    sleep_gui.menuSaveDetections.addAction(action)
+
+
+def configure_detection_signal_annotations(sleep_gui: Sleep) -> None:
+    from vispy.scene.visuals import Polygon
+    from vispy.visuals.filters import Alpha
+
+    colors = {
+        "Spindles": "#ed75b5",
+        "REM": "#36a7c8",
+        "K-complexes": "#9b82d4",
+        "Slow waves": "#5288cf",
+        "Muscle twitches": "#55a875",
+        "Peaks": "#d2a52c",
+    }
+    time = np.asarray(sleep_gui._time)
+    regions = []
+    displayed_events: tuple[tuple[str, str, int, int, int], ...] | None = None
+    event_visibility: dict[tuple[str, str], bool] = {}
+
+    def hide_original_detection_marks() -> None:
+        sleep_gui._detect.hyp.visible = False
+        for visual in (
+            *sleep_gui._detect.line.values(),
+            *sleep_gui._detect.peaks.values(),
+        ):
+            visual.visible = False
+
+    def refresh_regions() -> None:
+        nonlocal displayed_events
+        hide_original_detection_marks()
+        events = []
+        for (channel, event_type), detection in sleep_gui._detect.dict.items():
+            if not event_visibility.get((channel, event_type), True):
+                continue
+            indices = np.asarray(detection["index"])
+            if not indices.size:
+                continue
+            channel_index = sleep_gui._channels.index(channel)
+            for start_index, end_index in indices:
+                start_index, end_index = int(start_index), int(end_index)
+                if (
+                    start_index < 0
+                    or end_index < start_index
+                    or end_index >= len(time)
+                ):
+                    continue
+                events.append(
+                    (channel, event_type, channel_index, start_index, end_index)
+                )
+
+        current_events = tuple(events)
+        if current_events == displayed_events:
+            return
+
+        for region in regions:
+            region.parent = None
+        regions.clear()
+        displayed_events = current_events
+
+        for channel, event_type, channel_index, start_index, end_index in current_events:
+            start = float(time[start_index])
+            end = float(time[end_index])
+            if end <= start:
+                half_width = max(0.05, 0.5 / float(sleep_gui._sf))
+                start = max(float(time[0]), start - half_width)
+                end = min(float(time[-1]), end + half_width)
+                if end <= start:
+                    continue
+
+            channel_data = sleep_gui._data[channel_index]
+            y_min = min(
+                float(np.min(channel_data)),
+                float(sleep_gui._ylims[channel_index, 0]),
+            )
+            y_max = max(
+                float(np.max(channel_data)),
+                float(sleep_gui._ylims[channel_index, 1]),
+            )
+            region = Polygon(
+                [
+                    (start, y_min, 0.0),
+                    (end, y_min, 0.0),
+                    (end, y_max, 0.0),
+                    (start, y_max, 0.0),
+                ],
+                color=colors.get(event_type, "#a0a0a0"),
+                border_color=None,
+                parent=sleep_gui._chan.node[channel_index],
+            )
+            region.attach(Alpha(0.3))
+            regions.append(region)
+
+    def on_detection_visibility_toggled() -> None:
+        channel, event_type = sleep_gui._get_current_chan_type()
+        if channel and event_type:
+            visible = sleep_gui._DetectViz.isChecked()
+            event_visibility[(channel, event_type)] = visible
+            sleep_gui._DetectLocations.setEnabled(visible)
+        refresh_regions()
+
+    original_switch_location = sleep_gui._fcn_run_switch_location
+
+    def switch_location_with_regions(*args):
+        result = original_switch_location(*args)
+        channel, event_type = sleep_gui._get_current_chan_type()
+        if channel and event_type:
+            visible = event_visibility.get((channel, event_type), True)
+            sleep_gui._DetectViz.setChecked(visible)
+            sleep_gui._DetectLocations.setEnabled(visible)
+        refresh_regions()
+        return result
+
+    original_line_report = sleep_gui._loc_line_report
+
+    def line_report_with_regions(*args, **kwargs):
+        result = original_line_report(*args, **kwargs)
+        channel, event_type = sleep_gui._get_current_chan_type()
+        if channel and event_type:
+            visible = event_visibility.get((channel, event_type), True)
+            sleep_gui._DetectViz.setChecked(visible)
+            sleep_gui._DetectLocations.setEnabled(visible)
+        refresh_regions()
+        return result
+
+    sleep_gui._fcn_run_switch_location = switch_location_with_regions
+    sleep_gui._DetectChanSw.currentIndexChanged.disconnect()
+    sleep_gui._DetectChanSw.currentIndexChanged.connect(switch_location_with_regions)
+    sleep_gui._DetectViz.clicked.connect(on_detection_visibility_toggled)
+    sleep_gui._loc_line_report = line_report_with_regions
+    refresh_regions()
+
+
 def launch(
     edf_path: str | os.PathLike[str],
     hypnogram_path: str | os.PathLike[str] | None = None,
@@ -459,6 +684,8 @@ def launch(
         )
     configure_baseline_parameters(sleep_gui)
     configure_drag_annotations(sleep_gui)
+    configure_detection_csv_export(sleep_gui)
+    configure_detection_signal_annotations(sleep_gui)
     sleep_gui.show()
     if owns_app:
         sys.exit(app.exec_())

@@ -103,6 +103,8 @@ The signal display opens with all channels selected, a 0.3-30 Hz bandpass filter
 
 To add a time-range annotation, click and drag across an EEG channel. After release, the interval is shaded translucent gold across the EEG channel plots. The annotation tab has an editable drag-label selector, defaulting to `ME`; the selected label is reused for each drag.
 
+Detected events appear as translucent, color-coded intervals on their channel traces; the detection markers on the hypnogram and the old colored event traces are hidden. Spindles are pink, REM events teal, K-complexes purple, slow waves blue, muscle twitches green, and peaks gold. Use **Save detections → All detections (CSV)** to export events from all channels and detection types; the existing NumPy and selected-detection exports remain available.
+
 The application needs a real desktop and an available OpenGL graphics driver. Do not set `QT_QPA_PLATFORM` to `offscreen`. Keep the terminal open while the application is running; close the application window to end the process.
 
 ## Supported files
