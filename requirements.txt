@@ -4,6 +4,7 @@ numpy==2.0.2
 pandas==2.3.3
 scipy==1.13.1
 sleep_scoring==0.0.4
+yasa==0.6.5
 visbrain==0.4.5
 vispy==0.16.2
 PyQt5==5.15.11

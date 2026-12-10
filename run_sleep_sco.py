@@ -14,7 +14,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 import mne
 import numpy as np
@@ -415,6 +415,131 @@ def configure_drag_annotations(sleep_gui: Sleep) -> None:
         connect_drag_handlers(channel_canvas.canvas)
 
 
+def create_yasa_detection_function(
+    sleep_gui: Sleep,
+    method: str,
+) -> Callable[..., np.ndarray]:
+    import yasa
+
+    detector_name, include_stages = {
+        "Spindles": ("spindles_detect", (1, 2, 3)),
+        "Slow waves": ("sw_detect", (2, 3)),
+    }[method]
+    yasa_detector = getattr(yasa, detector_name)
+
+    def detect_with_yasa(
+        data: np.ndarray,
+        sf: float,
+        time: np.ndarray,
+        hypno: np.ndarray,
+    ) -> np.ndarray:
+        hypnogram = np.asarray(hypno)
+        if not sleep_gui._yasa_hypnogram_loaded and not np.any(
+            hypnogram != 0
+        ):
+            hypnogram = None
+        else:
+            hypnogram = hypnogram.astype(np.int16, copy=False)
+
+        if hypnogram is not None and not np.isin(
+            hypnogram,
+            include_stages,
+        ).any():
+            return np.empty((0, 2), dtype=int)
+
+        results = yasa_detector(
+            data,
+            sf=float(sf),
+            hypno=hypnogram,
+            include=include_stages,
+            verbose=False,
+        )
+        if results is None:
+            return np.empty((0, 2), dtype=int)
+
+        summary = results.summary()
+        if summary.empty:
+            return np.empty((0, 2), dtype=int)
+
+        sample_times = np.asarray(time, dtype=float)
+        start_times = summary["Start"].to_numpy(dtype=float)
+        end_times = summary["End"].to_numpy(dtype=float)
+        start_indices = np.rint(
+            (start_times - sample_times[0]) * sf
+        ).astype(int)
+        end_indices = np.rint(
+            (end_times - sample_times[0]) * sf
+        ).astype(int)
+        start_indices = np.clip(start_indices, 0, len(data) - 1)
+        end_indices = np.clip(end_indices, 0, len(data) - 1)
+        if np.any(end_indices < start_indices):
+            raise ValueError("YASA returned an event ending before it starts.")
+        return np.column_stack((start_indices, end_indices))
+
+    return detect_with_yasa
+
+
+def configure_yasa_detections(
+    sleep_gui: Sleep,
+    hypnogram_loaded: bool,
+) -> None:
+    from PyQt5 import QtWidgets
+
+    detector_row = QtWidgets.QWidget(sleep_gui.groupBox_2)
+    detector_layout = QtWidgets.QHBoxLayout(detector_row)
+    detector_layout.setContentsMargins(0, 0, 0, 0)
+    detector_label = QtWidgets.QLabel("Algorithm:", detector_row)
+    detector_selector = QtWidgets.QComboBox(detector_row)
+    detector_selector.addItems(["Original", "YASA"])
+    detector_selector.setToolTip(
+        "Choose the original sleep_scoring detector or YASA."
+    )
+    detector_layout.addWidget(detector_label)
+    detector_layout.addWidget(detector_selector)
+    sleep_gui.verticalLayout_26.insertWidget(1, detector_row)
+
+    def update_detector_visibility() -> None:
+        detector_row.setVisible(
+            sleep_gui._ToolDetectType.currentText()
+            in ("Spindles", "Slow waves")
+        )
+
+    sleep_gui._ToolDetectType.currentIndexChanged.connect(
+        update_detector_visibility
+    )
+    update_detector_visibility()
+
+    sleep_gui._yasa_hypnogram_loaded = hypnogram_loaded
+    original_load_hypno = sleep_gui._load_hypno
+
+    def load_hypnogram_with_tracking(
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        previous_hypnogram = sleep_gui._hypno
+        result = original_load_hypno(*args, **kwargs)
+        if sleep_gui._hypno is not previous_hypnogram:
+            sleep_gui._yasa_hypnogram_loaded = True
+        return result
+
+    sleep_gui._load_hypno = load_hypnogram_with_tracking
+    sleep_gui.menuLoadHypno.triggered.disconnect()
+    sleep_gui.menuLoadHypno.triggered.connect(load_hypnogram_with_tracking)
+
+    original_get_detection_function = sleep_gui._fcn_get_detection_function
+
+    def get_detection_function(method: str) -> Callable[..., np.ndarray]:
+        if (
+            detector_selector.currentText() == "YASA"
+            and method in ("Spindles", "Slow waves")
+        ):
+            return create_yasa_detection_function(sleep_gui, method)
+
+        return original_get_detection_function(method)
+
+    sleep_gui._fcn_get_detection_function = get_detection_function
+
+
 def export_all_detections_csv(
     sleep_gui: Sleep,
     filename: str | os.PathLike[str],
@@ -684,6 +809,7 @@ def launch(
         )
     configure_baseline_parameters(sleep_gui)
     configure_drag_annotations(sleep_gui)
+    configure_yasa_detections(sleep_gui, hypnogram_path is not None)
     configure_detection_csv_export(sleep_gui)
     configure_detection_signal_annotations(sleep_gui)
     sleep_gui.show()
